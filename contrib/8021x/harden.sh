@@ -31,7 +31,7 @@ if [ -s /root/.ssh/authorized_keys ]; then
   mkdir -p /etc/default
   echo 'DROPBEAR_ARGS="-s -g"' > /etc/default/dropbear
   chmod 644 /etc/default/dropbear
-  if ! pgrep -f "dropbear.*-s" >/dev/null 2>&1; then
+  if ! pgrep -f '^/usr/sbin/dropbear .*-s' >/dev/null 2>&1; then
     /etc/init.d/S50dropbear restart
   fi
 else
