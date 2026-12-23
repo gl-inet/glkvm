@@ -1,0 +1,46 @@
+#!/bin/sh
+if [ -d /userdata/glkvm-8021x ]; then
+  DIR=/userdata/glkvm-8021x
+else
+  DIR=/etc/kvmd/user/glkvm-8021x
+fi
+
+ENV_FILE="$DIR/state.env"
+# shellcheck source=/dev/null
+[ -f "$ENV_FILE" ] && . "$ENV_FILE"
+
+IFACE="${IFACE:-wlan0}"
+TARGET_SSID="${SSID:-eduroam}"
+CONFIRM_FILE=/tmp/glkvm-8021x-confirm
+
+case "${1:-start}" in
+  start)
+    [ -x "$DIR/harden.sh" ] && [ -f "$DIR/.harden-enabled" ] && "$DIR/harden.sh" >/tmp/glkvm-8021x-harden-boot.log 2>&1 || true
+    (
+      sleep 12
+      ETH_IP=$(ip -4 -br addr 2>/dev/null | awk '$1=="eth0" && $3!=""{print $3}' || true)
+      [ -n "$ETH_IP" ] && exit 0
+      CUR_SSID=$(wpa_cli -i "$IFACE" status 2>/dev/null | awk -F= '/^ssid=/{print $2}' || true)
+      [ "$CUR_SSID" = "$TARGET_SSID" ] && exit 0
+
+      FOUND=0
+      if wpa_cli -i "$IFACE" scan_results 2>/dev/null | grep -Fq "$TARGET_SSID"; then
+        FOUND=1
+      else
+        for _try in 1 2; do
+          if iw dev "$IFACE" scan 2>/dev/null | grep -Fq "SSID: $TARGET_SSID"; then
+            FOUND=1
+            break
+          fi
+          sleep 3
+        done
+      fi
+
+      if [ "$FOUND" -eq 1 ]; then
+        "$DIR/apply.sh" && touch "$CONFIRM_FILE"
+      fi
+    ) </dev/null >/dev/null 2>&1 &
+    ;;
+  stop)
+    ;;
+esac

@@ -1,3 +1,4 @@
 * keymaps:
   - https://github.com/qemu/qemu/blob/master/pc-bios/keymaps
   - https://github.com/j0xaf/keymap-us-altgr-intl/blob/main/keymap-us-altgr-intl
+* 8021x: reversible WPA2/WPA3-Enterprise (802.1X / eduroam) setup, watchdog, and optional Wi-Fi hardening for GL.iNet Comet KVMs
