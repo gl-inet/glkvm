@@ -15,6 +15,13 @@ MAX_LOG_BYTES=262144
 # Only guard an active, confirmed custom session.
 [ -f "$CONFIRM_FILE" ] || exit 0
 
+# Prevent concurrent runs from dual crond daemons on stock firmware.
+LOCK_DIR=/tmp/glkvm-8021x-watchdog.lock
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  exit 0
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' INT TERM EXIT
+
 if [ -f "$WPA_LOG" ]; then
   SZ=$(wc -c < "$WPA_LOG" 2>/dev/null | tr -d ' ' || echo 0)
   if [ "$SZ" -gt "$MAX_LOG_BYTES" ]; then

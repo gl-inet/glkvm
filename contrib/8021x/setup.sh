@@ -55,12 +55,30 @@ read_secret() {
   printf '%s' "$_secret"
 }
 
-validate_no_quotes() {
+validate_wpa_value() {
   _name="$1"
   _value="$2"
   case "$_value" in
-    *\"*)
-      echo "ERROR: $_name must not contain double quotes." >&2
+    *\"*|*\\*)
+      echo "ERROR: $_name must not contain double quotes or backslashes." >&2
+      exit 1
+      ;;
+  esac
+  case "$_value" in
+    *'
+'*)
+      echo "ERROR: $_name must not contain newlines." >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_env_value() {
+  _name="$1"
+  _value="$2"
+  case "$_value" in
+    *\'*)
+      echo "ERROR: $_name must not contain single quotes." >&2
       exit 1
       ;;
   esac
@@ -83,12 +101,14 @@ DOMAIN_SUFFIX_MATCH=$(prompt "Domain suffix match (recommended)" "${DOMAIN_SUFFI
 CA_CERT=$(prompt "CA cert path" "${CA_CERT:-/etc/ssl/certs/ca-certificates.crt}")
 FALLBACK_SSID=$(prompt "Optional fallback PSK SSID (blank to skip)" "${FALLBACK_SSID:-}")
 
-validate_no_quotes "SSID" "$SSID"
-validate_no_quotes "IDENTITY" "$IDENTITY"
-validate_no_quotes "ANONYMOUS_IDENTITY" "$ANONYMOUS_IDENTITY"
-validate_no_quotes "DOMAIN_SUFFIX_MATCH" "$DOMAIN_SUFFIX_MATCH"
-validate_no_quotes "CA_CERT" "$CA_CERT"
-validate_no_quotes "FALLBACK_SSID" "$FALLBACK_SSID"
+validate_env_value "IFACE" "$IFACE"
+validate_env_value "SSID" "$SSID"
+validate_wpa_value "SSID" "$SSID"
+validate_wpa_value "IDENTITY" "$IDENTITY"
+validate_wpa_value "ANONYMOUS_IDENTITY" "$ANONYMOUS_IDENTITY"
+validate_wpa_value "DOMAIN_SUFFIX_MATCH" "$DOMAIN_SUFFIX_MATCH"
+validate_wpa_value "CA_CERT" "$CA_CERT"
+validate_wpa_value "FALLBACK_SSID" "$FALLBACK_SSID"
 
 if [ -n "$CA_CERT" ] && [ ! -f "$CA_CERT" ]; then
   echo "WARNING: CA cert not found at $CA_CERT" >&2
@@ -103,12 +123,12 @@ fi
 
 PASSWORD=$(read_secret "Password (hidden)")
 [ -n "$PASSWORD" ] || { echo "ERROR: Password cannot be empty." >&2; exit 1; }
-validate_no_quotes "PASSWORD" "$PASSWORD"
+validate_wpa_value "PASSWORD" "$PASSWORD"
 
 FALLBACK_PSK=""
 if [ -n "$FALLBACK_SSID" ]; then
   FALLBACK_PSK=$(read_secret "Fallback PSK for $FALLBACK_SSID (hidden)")
-  validate_no_quotes "FALLBACK_PSK" "$FALLBACK_PSK"
+  validate_wpa_value "FALLBACK_PSK" "$FALLBACK_PSK"
 fi
 
 CONF="$TARGET_DIR/wpa_supplicant-8021x.conf"

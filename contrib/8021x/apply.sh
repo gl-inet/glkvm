@@ -18,6 +18,13 @@ DMS_SECS=120
 [ -f "$CONF" ] || { echo "ERROR: $CONF missing. Run setup.sh first." >&2; exit 1; }
 chmod 600 "$CONF"
 
+# Fail fast before stopping stock Wi-Fi if ca_cert path is missing.
+CA_PATH=$(sed -n 's/^[[:space:]]*ca_cert="\([^"]*\)".*/\1/p' "$CONF" | head -n 1 || true)
+if [ -n "$CA_PATH" ] && [ ! -f "$CA_PATH" ]; then
+  echo "ERROR: Configured ca_cert not found: $CA_PATH" >&2
+  exit 1
+fi
+
 # One-time baseline backup (idempotent).
 if [ ! -f "$BACKUP_DIR/.baseline_complete" ]; then
   mkdir -p "$BACKUP_DIR"
