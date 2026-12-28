@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Zero-dependency CLI client for agent-kvmd (Unix socket + kvm-mode-ctl)."""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import socket
+import sys
+import urllib.parse
+from typing import Any
+
+SOCK = "/run/agent-kvm/api.sock"
+
+
+class _UnixConn(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float = 20.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.path)
+        self.sock = sock
+
+
+def call(
+    method: str, path: str, payload: dict[str, Any] | None = None
+) -> tuple[int, dict[str, Any]]:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    hdrs = {"Content-Type": "application/json"} if body is not None else {}
+    conn = _UnixConn(SOCK)
+    try:
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = {"raw": raw}
+        return resp.status, data
+    finally:
+        conn.close()
+
+
+def emit(data: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(data))
+    else:
+        print(json.dumps(data, indent=2))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="agent-kvm", description="Dual-mode IP-KVM agent CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_mode = sub.add_parser("mode")
+    p_mode.add_argument(
+        "target", nargs="?", default="status", choices=["human", "hybrid", "agent", "status"]
+    )
+    p_mode.add_argument("--ttl", type=int, default=1800)
+    p_mode.add_argument("--json", action="store_true")
+
+    p_scr = sub.add_parser("screen")
+    p_scr.add_argument("--diff-only", action="store_true")
+    p_scr.add_argument("--crop", default="")
+    p_scr.add_argument("--out", default="")
+    p_scr.add_argument("--wake", action="store_true")
+    p_scr.add_argument("--json", action="store_true")
+
+    p_clk = sub.add_parser("click")
+    p_clk.add_argument("--x", type=float, required=True)
+    p_clk.add_argument("--y", type=float, required=True)
+    p_clk.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    p_clk.add_argument("--double", action="store_true")
+    p_clk.add_argument("--wait-stable", action="store_true")
+    p_clk.add_argument("--json", action="store_true")
+
+    p_type = sub.add_parser("type")
+    p_type.add_argument("text")
+    p_type.add_argument("--enter", action="store_true")
+    p_type.add_argument("--ignore-caps", action="store_true")
+    p_type.add_argument("--wait-stable", action="store_true")
+    p_type.add_argument("--json", action="store_true")
+
+    p_chd = sub.add_parser("key-chord")
+    p_chd.add_argument("keys")
+    p_chd.add_argument("--wait-stable", action="store_true")
+    p_chd.add_argument("--json", action="store_true")
+
+    p_atx = sub.add_parser("atx")
+    p_atx.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "power-short", "power-long", "reset"],
+    )
+    p_atx.add_argument("--force", action="store_true")
+    p_atx.add_argument("--json", action="store_true")
+
+    p_mnt = sub.add_parser("mount-iso")
+    p_mnt.add_argument("image")
+    p_mnt.add_argument("--json", action="store_true")
+
+    p_umnt = sub.add_parser("unmount-iso")
+    p_umnt.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "mode":
+        if args.target == "status":
+            code, data = call("GET", "/mode")
+        else:
+            code, data = call("POST", "/mode", {"mode": args.target, "ttl": args.ttl})
+    elif args.cmd == "screen":
+        q: dict[str, str] = {}
+        if args.crop:
+            q["crop"] = args.crop
+        if args.out and not args.diff_only:
+            q["out"] = args.out
+        if args.wake:
+            q["wake"] = "1"
+        qs = f"?{urllib.parse.urlencode(q)}" if q else ""
+        code, data = call("GET", f"/screen{qs}")
+    elif args.cmd == "click":
+        code, data = call(
+            "POST",
+            "/click",
+            {
+                "x": args.x,
+                "y": args.y,
+                "button": args.button,
+                "double": args.double,
+                "wait_stable": args.wait_stable,
+            },
+        )
+    elif args.cmd == "type":
+        code, data = call(
+            "POST",
+            "/type",
+            {
+                "text": args.text,
+                "enter": args.enter,
+                "ignore_caps": args.ignore_caps,
+                "wait_stable": args.wait_stable,
+            },
+        )
+    elif args.cmd == "key-chord":
+        keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+        code, data = call("POST", "/key-chord", {"keys": keys, "wait_stable": args.wait_stable})
+    elif args.cmd == "atx":
+        if args.action == "status":
+            code, data = call("GET", "/atx")
+        else:
+            code, data = call("POST", "/atx", {"action": args.action, "force": args.force})
+    elif args.cmd == "mount-iso":
+        code, data = call("POST", "/msd", {"action": "mount", "image": args.image})
+    elif args.cmd == "unmount-iso":
+        code, data = call("POST", "/msd", {"action": "unmount"})
+    else:
+        return 1
+
+    emit(data, args.json)
+    return 0 if 200 <= code < 300 and data.get("ok", True) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

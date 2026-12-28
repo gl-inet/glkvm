@@ -1,0 +1,174 @@
+#!/bin/sh
+set -eu
+
+STATE_DIR="${AGENT_KVM_STATE_DIR:-/run/agent-kvm}"
+MODE_FILE="$STATE_DIR/mode"
+HB_FILE="$STATE_DIR/heartbeat"
+TTL_FILE="$STATE_DIR/ttl"
+NGINX_EXTRA_DIR="${AGENT_KVM_NGINX_EXTRA_DIR:-/usr/share/kvmd/extras/agent-plane}"
+NGINX_CONF="$NGINX_EXTRA_DIR/nginx.ctx-server.conf"
+NGINX_PID="${AGENT_KVM_NGINX_PID:-/run/kvmd/nginx.pid}"
+SKIP_SYS="${AGENT_KVM_SKIP_SYS:-0}"
+
+mkdir -p "$STATE_DIR" "$NGINX_EXTRA_DIR"
+chmod 755 "$NGINX_EXTRA_DIR"
+
+reload_nginx() {
+	[ "$SKIP_SYS" = "1" ] && return 0
+	if ! nginx -p /etc/kvmd/nginx -c /etc/kvmd/nginx-kvmd.conf -t >/dev/null 2>&1; then
+		echo "ERROR: nginx config test failed; reverting agent-plane include." >&2
+		: >"$NGINX_CONF"
+		return 1
+	fi
+	if [ -f "$NGINX_PID" ]; then
+		kill -HUP "$(cat "$NGINX_PID")" 2>/dev/null || true
+	fi
+}
+
+write_hid_lock() {
+	cat <<'EOF' >"$NGINX_CONF"
+# Managed by kvm-mode-ctl (lock human web HID writes while agent owns HID)
+# Uses regex location to override gl.ctx-server.conf prefix rules without collision.
+location ~ ^/api/hid/(events/|print) {
+  default_type application/json;
+  return 423 '{"ok":false,"error":"hid_locked_by_agent"}';
+}
+EOF
+}
+
+clear_hid_lock() {
+	: >"$NGINX_CONF"
+}
+
+svc() {
+	[ "$SKIP_SYS" = "1" ] && return 0
+	_script="/etc/init.d/$1"
+	_action="$2"
+	[ -x "$_script" ] && "$_script" "$_action" >/dev/null 2>&1 || true
+}
+
+touch_heartbeat() {
+	date +%s >"$HB_FILE"
+}
+
+current_mode() {
+	if [ -f "$MODE_FILE" ]; then
+		cat "$MODE_FILE"
+	else
+		echo "human"
+	fi
+}
+
+print_status() {
+	_mode=$(current_mode)
+	_hb=$(cat "$HB_FILE" 2>/dev/null || echo 0)
+	_ttl=$(cat "$TTL_FILE" 2>/dev/null || echo 1800)
+	_now=$(date +%s)
+	_age=$((_now - _hb))
+	_pion=false
+	_janus=false
+	_media=false
+	pgrep -x gl-pion >/dev/null 2>&1 && _pion=true
+	pgrep -x janus >/dev/null 2>&1 && _janus=true
+	pgrep -f '[k]vmd-media' >/dev/null 2>&1 && _media=true
+	if [ "${1:-}" = "--json" ]; then
+		printf '{"mode":"%s","heartbeat_epoch":%s,"heartbeat_age_s":%s,"ttl_s":%s,"gl_pion":%s,"janus":%s,"kvmd_media":%s}\n' \
+			"$_mode" "$_hb" "$_age" "$_ttl" "$_pion" "$_janus" "$_media"
+	else
+		echo "mode=$_mode heartbeat_age=${_age}s ttl=${_ttl}s gl_pion=$_pion janus=$_janus kvmd_media=$_media"
+	fi
+}
+
+set_human() {
+	clear_hid_lock
+	reload_nginx
+	pgrep -x kvmd-media >/dev/null 2>&1 || svc S98kvmd-media start
+	svc S99kvmd-janus start
+	pgrep -f '[c]heck_pion_status.sh' >/dev/null 2>&1 || svc S99gl-pion start
+	echo "human" >"$MODE_FILE"
+	touch_heartbeat
+}
+
+set_hybrid() {
+	write_hid_lock
+	reload_nginx
+	pgrep -x kvmd-media >/dev/null 2>&1 || svc S98kvmd-media start
+	svc S99kvmd-janus start
+	pgrep -f '[c]heck_pion_status.sh' >/dev/null 2>&1 || svc S99gl-pion start
+	echo "hybrid" >"$MODE_FILE"
+	touch_heartbeat
+}
+
+set_agent() {
+	_ttl="${1:-1800}"
+	write_hid_lock
+	reload_nginx
+	svc S99gl-pion stop
+	svc S99kvmd-janus stop
+	# Avoid stock S98kvmd-media stop's unanchored pgrep -f '[k]vmd-media' bug,
+	# which can kill calling shells mentioning 'kvmd-media' in their command line.
+	if [ "$SKIP_SYS" != "1" ]; then
+		pkill -x kvmd-media 2>/dev/null || true
+		rm -f /var/run/kvmd-media.pid
+	fi
+	echo "$_ttl" >"$TTL_FILE"
+	echo "agent" >"$MODE_FILE"
+	touch_heartbeat
+}
+
+cmd="${1:-status}"
+shift || true
+
+case "$cmd" in
+human)
+	set_human
+	print_status "${1:-}"
+	;;
+hybrid)
+	set_hybrid
+	print_status "${1:-}"
+	;;
+agent)
+	_ttl=1800
+	_fmt=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--ttl)
+			_ttl="${2:-1800}"
+			shift 2
+			;;
+		--json)
+			_fmt="--json"
+			shift
+			;;
+		*)
+			shift
+			;;
+		esac
+	done
+	set_agent "$_ttl"
+	print_status "$_fmt"
+	;;
+heartbeat)
+	touch_heartbeat
+	print_status "${1:-}"
+	;;
+watchdog)
+	_mode=$(current_mode)
+	if [ "$_mode" = "agent" ]; then
+		_hb=$(cat "$HB_FILE" 2>/dev/null || echo 0)
+		_ttl=$(cat "$TTL_FILE" 2>/dev/null || echo 1800)
+		_now=$(date +%s)
+		if [ $((_now - _hb)) -gt "$_ttl" ]; then
+			set_human
+		fi
+	fi
+	;;
+status)
+	print_status "${1:-}"
+	;;
+*)
+	echo "Usage: kvm-mode-ctl {human|hybrid|agent [--ttl SECS]|status|heartbeat|watchdog} [--json]" >&2
+	exit 1
+	;;
+esac
