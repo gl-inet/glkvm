@@ -286,9 +286,14 @@ def _create_app(args: argparse.Namespace) -> Any:
                 min(h, round((ry + rh) * h)),
             )
             img = img.crop(box)
-        dhash = compute_dhash_from_luma(list(img.resize((9, 8)).getdata()))
+        def _luma_pixels(im: Any, size: tuple[int, int]) -> list[int]:
+            resized = im.resize(size)
+            getter = getattr(resized, "get_flattened_data", resized.getdata)
+            return list(getter())
+
+        dhash = compute_dhash_from_luma(_luma_pixels(img, (9, 8)))
         tw, th = 160, 90
-        cur_luma = list(img.resize((tw, th)).getdata())
+        cur_luma = _luma_pixels(img, (tw, th))
         diff_pct = 0.0
         dirty_rect = None
         prev_raw = state.get("last_frame")
@@ -305,7 +310,7 @@ def _create_app(args: argparse.Namespace) -> Any:
                         min(ph, round((ry + rh) * ph)),
                     )
                 )
-            prev_luma = list(pimg.resize((tw, th)).getdata())
+            prev_luma = _luma_pixels(pimg, (tw, th))
             diff_pct, dirty_rect = compute_diff_and_rect_from_luma(prev_luma, cur_luma, tw, th)
         state["last_frame"] = raw
         state["last_dhash"] = dhash
@@ -320,7 +325,10 @@ def _create_app(args: argparse.Namespace) -> Any:
 
     def _run_mode_ctl(*ctl_args: str) -> dict[str, Any]:
         proc = subprocess.run(  # noqa: S603
-            [args.mode_ctl, *ctl_args, "--json"], capture_output=True, text=True, timeout=15
+            ["/bin/sh", args.mode_ctl, *ctl_args, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "kvm-mode-ctl failed")
