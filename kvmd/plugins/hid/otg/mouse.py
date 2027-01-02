@@ -120,14 +120,14 @@ class MouseProcess(BaseDeviceProcess):
         return self.__make_report()
 
     def __process_button_event(self, event: MouseButtonEvent) -> Generator[bytes, None, None]:
-        if event.code & self.__pressed_buttons:
-            # Ранее нажатую кнопку отжимаем
-            self.__pressed_buttons &= ~event.code
-            yield self.__make_report()
+        is_pressed = bool(event.code & self.__pressed_buttons)
+        if event.state == is_pressed:
+            return
         if event.state:
-            # Нажимаем если нужно
             self.__pressed_buttons |= event.code
-            yield self.__make_report()
+        else:
+            self.__pressed_buttons &= ~event.code
+        yield self.__make_report()
 
     def __process_move_event(self, event: MouseMoveEvent) -> bytes:
         self.__x = event.to_fixed_x

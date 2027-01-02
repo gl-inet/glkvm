@@ -98,28 +98,28 @@ class KeyboardProcess(BaseDeviceProcess):
         return self.__make_report()
 
     def __process_modifier_event(self, event: ModifierEvent) -> Generator[bytes, None, None]:
-        if event.modifier in self.__pressed_modifiers:
-            # Ранее нажатый модификатор отжимаем
-            self.__pressed_modifiers.remove(event.modifier)
-            yield self.__make_report()
+        is_pressed = event.modifier in self.__pressed_modifiers
+        if event.state == is_pressed:
+            return
         if event.state:
-            # Нажимаем если нужно
             self.__pressed_modifiers.add(event.modifier)
-            yield self.__make_report()
+        else:
+            self.__pressed_modifiers.remove(event.modifier)
+        yield self.__make_report()
 
     def __process_key_event(self, event: KeyEvent) -> Generator[bytes, None, None]:
-        if event.key in self.__pressed_keys:
-            # Ранее нажатую клавишу отжимаем
-            self.__pressed_keys[self.__pressed_keys.index(event.key)] = None
-            yield self.__make_report()
-        elif event.state and None not in self.__pressed_keys:
-            # Если нужно нажать что-то новое, но свободных слотов нет - отжимаем всё
-            self.__clear_keys()
-            yield self.__make_report()
+        is_pressed = event.key in self.__pressed_keys
+        if event.state == is_pressed:
+            return
         if event.state:
-            # Нажимаем если нужно
+            if None not in self.__pressed_keys:
+                # If all 6 rollover slots are occupied, release all before pressing the new key.
+                self.__clear_keys()
+                yield self.__make_report()
             self.__pressed_keys[self.__pressed_keys.index(None)] = event.key
-            yield self.__make_report()
+        else:
+            self.__pressed_keys[self.__pressed_keys.index(event.key)] = None
+        yield self.__make_report()
 
     # =====
 
